@@ -1,85 +1,114 @@
 === Block Specific Spam Woo Orders ===
 Contributors: wigster
-Tags: woocommerce, woo, block, spam, orders
-Requires at least: 5.1
-Tested up to: 7.0
-Requires PHP: 5.4
-Stable tag: 0.80
+Donate link: https://buymeacoffee.com/alexwigmore
+Tags: woocommerce, checkout, spam, orders
+Requires at least: 5.2
+Tested up to: 7.2
+Requires PHP: 7.0
+Stable tag: 0.81
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-A simple plugin to automatically block spam Woo orders that began in October 2020.
+Stop specific WooCommerce spam orders by billing email address, domain or first name. Works with classic checkout and the Checkout block.
 
 == Description ==
 
-This plugin prevents a specific set of WooCommerce fake/spam orders.
-Simply install and activate the plugin; there are no settings or tweaks to be made unless you want to add your own filters.
-The plugin extends WooCommerce's built-in checkout validations to check for a specific set of known spam email accounts and names. If triggered, the spam bot simply cannot checkout and importantly does not get to the account creation stage.
-The names/emails it checks for would only be used by spam bots, so there is no need to worry about false positives.
+Block Specific Spam Woo Orders checks two billing fields when a shopper places an order. The built-in rules work as soon as you activate the plugin.
 
-If you've found this plugin useful, you can support my work by buying me a coffee at:
-[Buy Me a Coffee](https://buymeacoffee.com/alexwigmore).
+* The **billing email** rule blocks `abbuzz.com`, `fakemail.com` and their subdomains. For example, `shop.abbuzz.com` matches and `notabbuzz.com` passes this check.
+* The **billing first name** rule looks for `aaaaa` or `bbbbb` anywhere in the name, regardless of case. Both `Aaaaa` and `JoBBBBB` match.
 
-== How to Use Custom Filters ==
+Either match stops checkout before WooCommerce takes payment or creates a new customer account. Shoppers see a message asking them to check their billing details or contact the store. They can correct the details and try again.
 
-Starting from plugin version 0.77, you can extend the list of blocked email domains and blocked customer names using custom filters.
+The plugin works with classic checkout, the WooCommerce Checkout block and High-Performance Order Storage (HPOS). The checks run on your site. There is no settings screen, CAPTCHA or external service to set up.
 
-### Available Filters:
+== Installation ==
 
-1. **BSSO_extra_domains:** Add custom email domains to block during the checkout process.
-2. **BSSO_extra_names:** Add custom first names to block during the checkout process.
-
-### Example Usage
-
-To use these filters, add code to your theme's `functions.php` file or a custom plugin.
-
-#### 1. Blocking Additional Email Domains
-
-If you want to block additional email domains like `exampledomain.com` and `spamdomain.net`, use the `BSSO_extra_domains` filter. Domains can be supplied with or without a leading `@`.
-
-**Code Example:**
-
-<pre><code>
-add_filter('BSSO_extra_domains', function () {
-    return ['exampledomain.com', 'spamdomain.net'];
-});
-</code></pre>
-
-#### 2. Blocking Additional First Names
-
-If you want to block additional first names like `spambot` and `faker`, use the `BSSO_extra_names` filter.
-
-**Code Example:**
-
-<pre><code>
-add_filter('BSSO_extra_names', function () {
-    return ['spambot', 'faker'];
-});
-</code></pre>
-
-### Complete Example
-
-Here’s how you might use both filters together:
-
-**Code Example:**
-
-<pre><code>
-add_filter('BSSO_extra_domains', function () {
-    return ['exampledomain.com', 'spamdomain.net'];
-});
-
-add_filter('BSSO_extra_names', function () {
-    return ['spambot', 'faker'];
-});
-</code></pre>
+1. Install and activate WooCommerce.
+2. In WordPress, go to **Plugins > Add Plugin** and search for **Block Specific Spam Woo Orders**.
+3. Click **Install Now**, then **Activate**.
 
 == Frequently Asked Questions ==
 
-= Will you keep this plugin updated? =
+= How can I check that it works? =
 
-Yes, where possible, I will try my best to add additional checks if the attack vectors change.
+Use a staging shop with a test payment method and outgoing email disabled. The second attempt can place a test order.
+
+1. Add a product to the basket and go to checkout.
+2. Enter `Aaaaa` as the billing first name, use `shopper@example.test` as the email and fill in the other required fields.
+3. Place the order. You should see “Please check your billing details or contact the store for help placing your order.”
+4. Change only the first name to `Alex` and try again. With the built-in rules, the message should disappear.
+
+= Can I block just one email address? =
+
+Yes. Use the optional `BSSO_extra_emails` filter below to block individual billing addresses without affecting other shoppers at the same domain. The plugin compares the whole address, ignoring case. Dots and plus tags count, so blocking `buyer@example.org` leaves `buyer+shop@example.org` untouched.
+
+= Why am I still getting spam orders? =
+
+Orders that match neither rule can still go through. Check recent spam orders for a recurring billing email domain or first name before adding a custom rule.
+
+The plugin checks classic checkout and the Store API used by the Checkout block. Separate registration forms, orders created in the admin area and integrations that bypass WooCommerce checkout are outside its scope.
+
+= Why can I see a draft order? =
+
+WooCommerce can save a draft while someone fills in the Checkout block. A draft does not mean the shopper completed checkout. The plugin leaves drafts and existing orders alone.
+
+= What if a genuine customer is blocked? =
+
+Check the billing details against the built-in rules and any custom rules. A short name rule can catch more people than you expect. For example, `ann` also matches `Joanne`. If a custom rule caused the problem, remove it or make it more specific, then ask the customer to retry.
+
+= Does the plugin keep a log or send customer data anywhere? =
+
+The plugin does not log blocked attempts, store a separate copy of billing details or send them to a third party. WooCommerce still manages its own sessions, drafts and order records.
+
+= How do I add my own rules? =
+
+Add the snippets you need to a small custom plugin or your child theme's `functions.php`. Replace the examples with your own values. Keep changes outside this plugin so they survive updates.
+
+Use `BSSO_extra_emails` for individual billing addresses. Keep real addresses out of public code repositories and support posts.
+
+`
+add_filter( 'BSSO_extra_emails', function ( $emails ) {
+    $emails[] = 'buyer@example.org';
+    return $emails;
+} );
+`
+
+Use `BSSO_extra_domains` for whole domains with or without a leading `@`. Leave out full email addresses, `https://`, paths and wildcards. This blocks everyone at the domain and its subdomains, so avoid shared email providers.
+
+`
+add_filter( 'BSSO_extra_domains', function ( $domains ) {
+    $domains[] = 'example.com';
+    $domains[] = '@example.net';
+    return $domains;
+} );
+`
+
+Use `BSSO_extra_names` to match text anywhere in the billing first name. The example also matches `SpamBot123`.
+
+`
+add_filter( 'BSSO_extra_names', function ( $names ) {
+    $names[] = 'spambot';
+    return $names;
+} );
+`
+
+All three filters add to the built-in rules. Existing domain and name rules now apply to the Checkout block too.
+
+= Where can I get help? =
+
+Post in the [WordPress.org support forum](https://wordpress.org/support/plugin/block-specific-spam-woo-orders/). Include your plugin, WordPress and WooCommerce versions, the checkout type and steps to reproduce the issue. Use made-up examples and keep customer details and order links private.
 
 == Changelog ==
+
+= 0.81 =
+* Added checks for the WooCommerce Checkout block and Store API. Existing custom rules now apply to both checkout types.
+* Added the optional BSSO_extra_emails filter to block individual billing addresses.
+* Tested with WordPress 7.2 and WooCommerce 11.4.1. Declared compatibility with Cart and Checkout blocks alongside HPOS.
+* Removed plugin path checks to support network activation and custom installation paths.
+* Improved validation of custom rules and case-insensitive name matching when PHP's mbstring extension is available.
+* Updated the checkout message and switched to the WordPress.org plugin slug for translations.
+* Aligned the minimum requirements with WooCommerce 4.3, which requires WordPress 5.2 and PHP 7.0.
 
 = 0.80 =
 * Tested compatibility with WordPress 7.0.
@@ -131,3 +160,8 @@ Yes, where possible, I will try my best to add additional checks if the attack v
 
 = 0.51 =
 * Initial release.
+
+== Upgrade Notice ==
+
+= 0.81 =
+The Checkout block now uses the same spam checks as classic checkout. If you have custom rules, test them on staging before updating your live shop.

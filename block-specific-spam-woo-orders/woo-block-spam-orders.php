@@ -1,138 +1,207 @@
 <?php
+/**
+ * Plugin Name: Block Specific Spam Woo Orders
+ * Description: Block spam orders by billing email address, domain or first name in classic WooCommerce checkout and the Checkout block.
+ * Author: guwii
+ * Author URI: https://guwii.com
+ * Version: 0.81
+ * Requires at least: 5.2
+ * Requires PHP: 7.0
+ * Requires Plugins: woocommerce
+ * License: GPLv2 or later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain: block-specific-spam-woo-orders
+ * WC requires at least: 4.3
+ * WC tested up to: 11.4.1
+ *
+ * @package BlockSpecificSpamWooOrders
+ */
 
-/*
-* Plugin Name: Block Specific Spam Woo Orders
-* Plugin URI: https://wordpress.org/plugins/block-specific-spam-woo-orders/
-* Description: A quick plugin to block on-going issues with spam WooCommerce orders November 2020
-* Author: guwii
-* Version: 0.80
-* Requires at least: 5.1
-* Requires PHP: 5.4
-* Requires Plugins: woocommerce
-* Author URI: https://guwii.com
-* License: GPLv2 or later
-* License URI: https://www.gnu.org/licenses/gpl-2.0.html
-* Text Domain: guwii-woo-block-spam-orders
-* WC requires at least: 4.3
-* WC tested up to: 10.8.1
-*/
-if (! defined('ABSPATH')) {
-  exit; // Exit if accessed directly
+use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
+use Automattic\WooCommerce\Utilities\FeaturesUtil;
+
+defined( 'ABSPATH' ) || exit;
+
+add_action( 'woocommerce_after_checkout_validation', 'bssorders_validate_classic_checkout', 10, 2 );
+add_action( 'before_woocommerce_init', 'bssorders_init_woocommerce' );
+
+/**
+ * Let WooCommerce load the integration regardless of plugin location or network activation.
+ */
+function bssorders_init_woocommerce() {
+	if ( class_exists( FeaturesUtil::class ) ) {
+		FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
+		FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, true );
+	}
+
+	// Check the customer before draft creation where possible. Older Store APIs expose the order instead.
+	$hook = version_compare( WC_VERSION, '8.2', '>=' )
+		? 'woocommerce_store_api_checkout_update_customer_from_request'
+		: 'woocommerce_store_api_checkout_update_order_from_request';
+
+	add_action( $hook, 'bssorders_validate_store_api_checkout', 10, 2 );
 }
 
-$bssorders_active_plugins = (array) get_option('active_plugins', []);
-$bssorders_network_active_plugins = (array) get_site_option('active_sitewide_plugins', []);
+/**
+ * Accept a hostname with an optional leading @. Ignore malformed filter entries.
+ *
+ * @param mixed $domain Domain supplied by a filter or the built-in list.
+ * @return string
+ */
+function bssorders_normalize_domain( $domain ) {
+	if ( ! is_string( $domain ) ) {
+		return '';
+	}
 
-// Only use this plugin if WooCommerce is active
-if (
-  in_array('woocommerce/woocommerce.php', $bssorders_active_plugins, true)
-  || isset($bssorders_network_active_plugins['woocommerce/woocommerce.php'])
-) {
+	$domain = strtolower( trim( $domain ) );
+	if ( 0 === strpos( $domain, '@' ) ) {
+		$domain = substr( $domain, 1 );
+	}
 
-  // Add our custom checks to the built-in WooCommerce checkout validation:
-  add_action('woocommerce_after_checkout_validation', 'action_woocommerce_validate_spam_checkout', 10, 2);
+	if ( ! preg_match( '/\.(?:[a-z]{2,63}|xn--[a-z0-9-]+)\z/', $domain ) || ! filter_var( $domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME ) ) {
+		return '';
+	}
 
-  // Normalize domains supplied by the default block list or custom filters.
-  function bssorders_normalize_domain($domain)
-  {
-    if (! is_scalar($domain)) {
-      return '';
-    }
+	return $domain;
+}
 
-    $domain = strtolower(trim(sanitize_text_field((string) $domain)));
+/**
+ * Match the whole email domain or one of its subdomains.
+ *
+ * @param string $billing_email        Customer's billing email.
+ * @param string $blocked_email_domain Domain to block.
+ * @return bool
+ */
+function bssorders_is_blocked_email_domain( $billing_email, $blocked_email_domain ) {
+	$domain = bssorders_normalize_domain( $blocked_email_domain );
+	$at     = strrpos( $billing_email, '@' );
+	if ( '' === $domain || false === $at ) {
+		return false;
+	}
 
-    return ltrim($domain, '@');
-  }
+	$email_domain = strtolower( substr( $billing_email, $at + 1 ) );
+	$suffix       = '.' . $domain;
 
-  function bssorders_is_blocked_email_domain($billing_email, $blocked_email_domain)
-  {
-    $blocked_email_domain = bssorders_normalize_domain($blocked_email_domain);
+	return $email_domain === $domain || substr( $email_domain, -strlen( $suffix ) ) === $suffix;
+}
 
-    if ('' === $blocked_email_domain || ! preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $blocked_email_domain)) {
-      return false;
-    }
+/**
+ * Check billing domains first, then any individual addresses supplied by the shop.
+ *
+ * @param string $email Billing email.
+ * @return bool
+ */
+function bssorders_is_blocked_email( $email ) {
+	/** Filter the additional email domains to block, including their subdomains. */
+	$extra_domains = apply_filters( 'BSSO_extra_domains', array() );
+	$domains       = array( 'abbuzz.com', 'fakemail.com' );
 
-    $email_parts = explode('@', strtolower((string) $billing_email));
-    $email_domain = count($email_parts) > 1 ? array_pop($email_parts) : '';
+	if ( is_array( $extra_domains ) && $extra_domains ) {
+		$domains = array_merge( $domains, $extra_domains );
+	}
 
-    if ('' === $email_domain) {
-      return false;
-    }
+	foreach ( $domains as $domain ) {
+		if ( bssorders_is_blocked_email_domain( $email, $domain ) ) {
+			return true;
+		}
+	}
 
-    $subdomain_suffix = '.' . $blocked_email_domain;
+	/** Filter the individual billing addresses to block. Keep plus tags and dots literal. */
+	$emails = apply_filters( 'BSSO_extra_emails', array() );
+	if ( is_array( $emails ) ) {
+		foreach ( $emails as $blocked ) {
+			if ( is_string( $blocked ) && 0 === strcasecmp( $email, trim( $blocked ) ) ) {
+				return true;
+			}
+		}
+	}
 
-    return $email_domain === $blocked_email_domain || substr($email_domain, -strlen($subdomain_suffix)) === $subdomain_suffix;
-  }
+	return false;
+}
 
-  // Check over a list of provided domains, to see if $user_email matches any of them:
-  function bssorders_is_a_spam_order($fields)
-  {
-    // Setup the fields we're checking for spam:
-    $billing_email = isset($fields['billing_email']) && is_scalar($fields['billing_email']) ? sanitize_email((string) $fields['billing_email']) : '';
-    $billing_first_name = isset($fields['billing_first_name']) && is_scalar($fields['billing_first_name']) ? sanitize_text_field((string) $fields['billing_first_name']) : '';
+/**
+ * Apply the same rules to both WooCommerce checkout flows.
+ *
+ * @param array $fields Billing fields in classic checkout format.
+ * @return bool
+ */
+function bssorders_is_a_spam_order( $fields ) {
+	$email = isset( $fields['billing_email'] ) && is_string( $fields['billing_email'] ) ? sanitize_email( $fields['billing_email'] ) : '';
+	if ( '' !== $email && bssorders_is_blocked_email( $email ) ) {
+		return true;
+	}
 
-    // Provide the list of email domains we want to block:
-    $blocked_email_domains = ['abbuzz.com', 'fakemail.com'];
-    // Provide the list of first names we want to block:
-    $blocked_names = ['aaaaa', 'bbbbb'];
+	$name = isset( $fields['billing_first_name'] ) && is_string( $fields['billing_first_name'] ) ? sanitize_text_field( $fields['billing_first_name'] ) : '';
+	if ( '' === $name ) {
+		return false;
+	}
 
-    // Apply the filters to allow adding extra emails/domains and names
-    $extra_domains = apply_filters('BSSO_extra_domains', []);
-    $extra_names = apply_filters('BSSO_extra_names', []);
+	if ( false !== stripos( $name, 'aaaaa' ) || false !== stripos( $name, 'bbbbb' ) ) {
+		return true;
+	}
 
-    // Sanitize and validate the extra domains and names
-    $extra_domains = is_array($extra_domains) ? $extra_domains : [];
-    $extra_domains = array_filter(array_map('bssorders_normalize_domain', $extra_domains), function ($domain) {
-      return preg_match('/^[a-z0-9.-]+\.[a-z]{2,}$/', $domain);
-    });
+	/** Filter the additional text to match anywhere in a billing first name. */
+	$names = apply_filters( 'BSSO_extra_names', array() );
+	if ( ! is_array( $names ) || ! $names ) {
+		return false;
+	}
 
-    $extra_names = is_array($extra_names) ? $extra_names : [];
-    $extra_names = array_filter(array_map(function ($name) {
-      return is_scalar($name) ? sanitize_text_field((string) $name) : '';
-    }, $extra_names));
+	$multibyte = function_exists( 'mb_stripos' );
+	foreach ( $names as $pattern ) {
+		$pattern = is_string( $pattern ) ? sanitize_text_field( $pattern ) : '';
+		if ( '' === $pattern ) {
+			continue;
+		}
 
-    // Merge the default and extra arrays
-    $blocked_email_domains = array_merge($blocked_email_domains, $extra_domains);
-    $blocked_names = array_merge($blocked_names, $extra_names);
+		$position = $multibyte ? mb_stripos( $name, $pattern, 0, 'UTF-8' ) : stripos( $name, $pattern );
+		if ( false !== $position ) {
+			return true;
+		}
+	}
 
-    // Set the default return of false:
-    $is_a_spam_order = false;
+	return false;
+}
 
-    // Compare user's email domain with our list of blocked email domains:
-    foreach ($blocked_email_domains as $blocked_email_domain) {
-      if (bssorders_is_blocked_email_domain($billing_email, $blocked_email_domain)) {
-        $is_a_spam_order = true;
-        break;
-      }
-    }
+/**
+ * Give shoppers a way to resolve a false positive without disclosing the matching rule.
+ *
+ * @return string
+ */
+function bssorders_checkout_message() {
+	return __( 'Please check your billing details or contact the store for help placing your order.', 'block-specific-spam-woo-orders' );
+}
 
-    // If not spam by email domain, check the names
-    if (!$is_a_spam_order) {
-      $billing_first_name_lower = strtolower($billing_first_name);
+/**
+ * Validate classic checkout before WooCommerce creates a customer or order.
+ *
+ * @param array    $fields Checkout data.
+ * @param WP_Error $errors Checkout validation errors.
+ */
+function bssorders_validate_classic_checkout( $fields, $errors ) {
+	if ( bssorders_is_a_spam_order( $fields ) ) {
+		$errors->add( 'bssorders_blocked_checkout', esc_html( bssorders_checkout_message() ) );
+	}
+}
 
-      foreach ($blocked_names as $blocked_name) {
-        if (strpos($billing_first_name_lower, strtolower($blocked_name)) !== false) {
-          $is_a_spam_order = true;
-          break;
-        }
-      }
-    }
+/**
+ * Validate a Store API submission using the billing data WooCommerce has resolved.
+ *
+ * @param WC_Customer|WC_Order $customer_or_order Customer or draft order containing the billing details.
+ * @param WP_REST_Request      $request           Checkout request.
+ * @throws RouteException When the checkout matches a blocked domain or name.
+ */
+function bssorders_validate_store_api_checkout( $customer_or_order, $request ) {
+	// Allow draft updates while the shopper is still editing the form.
+	if ( 'POST' !== $request->get_method() ) {
+		return;
+	}
 
-    return $is_a_spam_order;
-  }
+	$fields = array(
+		'billing_email'      => $customer_or_order->get_billing_email( 'edit' ),
+		'billing_first_name' => $customer_or_order->get_billing_first_name( 'edit' ),
+	);
 
-  // Run the customer's name & billing email through our func, report "Spam" if true:
-  function action_woocommerce_validate_spam_checkout($fields, $errors)
-  {
-    if (bssorders_is_a_spam_order($fields)) {
-      $errors->add('validation', __('Spam.', 'guwii-woo-block-spam-orders'));
-    }
-  }
-
-  // Optional: Indicate HPOS compatibility
-  add_action('before_woocommerce_init', function () {
-    if (class_exists('\Automattic\WooCommerce\Utilities\FeaturesUtil')) {
-      \Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility('custom_order_tables', __FILE__, true);
-    }
-  });
+	if ( bssorders_is_a_spam_order( $fields ) ) {
+		throw new RouteException( 'bssorders_blocked_checkout', esc_html( bssorders_checkout_message() ), 400 );
+	}
 }
